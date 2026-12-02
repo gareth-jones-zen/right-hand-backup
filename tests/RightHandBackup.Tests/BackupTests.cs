@@ -60,9 +60,9 @@ public sealed class BackupTests : IDisposable
     {
         try
         {
-            Directory.Delete(dir, true);
+            Backup.DeleteFolder(dir);   // some tests leave read-only folders
         }
-        catch (IOException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
         }
     }
@@ -590,5 +590,105 @@ public sealed class BackupTests : IDisposable
         File.SetAttributes(file, FileAttributes.ReadOnly);
         Backup.DeleteFolder(folder);
         Assert.False(Directory.Exists(folder));
+    }
+
+    // ---- folders OneDrive has marked read-only (0.4.0) ----
+
+    /// <summary>Mark every folder under (and including) <paramref name="folder"/> read-only, as OneDrive's sync client
+    /// does once it has synced them, and optionally every file too.</summary>
+    private static void MarkReadOnly(string folder, bool files = false)
+    {
+        foreach (var sub in Directory.GetDirectories(folder, "*", SearchOption.AllDirectories).Append(folder))
+            File.SetAttributes(sub, File.GetAttributes(sub) | FileAttributes.ReadOnly);
+        if (files)
+            foreach (var file in Directory.GetFiles(folder, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, File.GetAttributes(file) | FileAttributes.ReadOnly);
+    }
+
+    [Fact]
+    public void Deleting_a_snapshot_clears_read_only_folders_as_well_as_files()
+    {
+        var folder = Path.Combine(dir, "2026-11-19-2355");
+        foreach (var rel in new[] { @"claude-code\plugins\a.json", @"claude-code\skills\x\docs\b.md", @"ea-state\handlers\general\work\1.json", "manifest.json" })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(folder, rel))!);
+            File.WriteAllText(Path.Combine(folder, rel), "{}");
+        }
+        Directory.CreateDirectory(Path.Combine(folder, "empty"));
+        MarkReadOnly(folder);
+
+        // what 0.3.0 did, and why nothing was ever pruned: Windows won't remove a read-only folder
+        Assert.ThrowsAny<Exception>(() => Directory.Delete(folder, true));
+        Assert.True(Directory.Exists(folder));
+
+        MarkReadOnly(folder, files: true);
+        Backup.DeleteFolder(folder);
+        Assert.False(Directory.Exists(folder));
+    }
+
+    [Fact]
+    public void Deleting_a_snapshot_removes_a_link_inside_it_without_following_it()
+    {
+        var outside = Path.Combine(dir, "outside");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "keep.txt"), "keep");
+        var folder = Path.Combine(dir, "2026-11-20-0654");
+        Directory.CreateDirectory(folder);
+        var junction = Path.Combine(folder, "link");
+        using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", ["/c", "mklink", "/J", junction, outside])
+               { RedirectStandardOutput = true, UseShellExecute = false })!)
+        {
+            mklink.StandardOutput.ReadToEnd();
+            mklink.WaitForExit();
+            Assert.Equal(0, mklink.ExitCode);
+        }
+        MarkReadOnly(folder);
+        Backup.DeleteFolder(folder);
+        Assert.False(Directory.Exists(folder));
+        Assert.True(File.Exists(Path.Combine(outside, "keep.txt")));
+    }
+
+    [Fact]
+    public void A_prune_removes_snapshots_and_an_old_partial_whose_folders_are_read_only()
+    {
+        for (var i = 0; i < 4; i++)
+        {
+            Put("state.json", $"{{\"n\":{i}}}");
+            Run(Settings(), "run");
+            now = now.AddDays(1);
+        }
+        var partial = Path.Combine(Machine, "2026-11-01-0900" + Backup.PartialSuffix);
+        Directory.CreateDirectory(Path.Combine(partial, "ea-state", "handlers"));
+        File.WriteAllText(Path.Combine(partial, "ea-state", "handlers", "1.json"), "{}");
+        MarkReadOnly(Machine, files: true);
+        Directory.SetLastWriteTime(partial, now.AddDays(-5));
+
+        var keep = new Keep(1, 0, 0);
+        var drop = Backup.ToDrop(Backup.Snapshots(Machine), keep, now).Select(s => s.Name).ToList();
+        Assert.Equal(3, drop.Count);
+        var result = Backup.Prune(Machine, keep, now, dryRun: false, _ => { });
+        Assert.Empty(result.Failed);
+        Assert.Equal([.. drop, Path.GetFileName(partial)], result.Removed);
+        Assert.Single(SnapshotNames());
+        Assert.False(Directory.Exists(partial));
+    }
+
+    [Fact]
+    public void A_run_prunes_read_only_snapshots_and_logs_how_many_went()
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            Put("state.json", $"{{\"n\":{i}}}");
+            Run(Settings(), "run");
+            now = now.AddDays(1);
+        }
+        MarkReadOnly(Machine);
+        Put("state.json", "{\"n\":9}");
+        var (code, _, _) = Run(Settings("[keep]\nall_hours = 1\ndaily_days = 0\nweekly_weeks = 0"), "run");
+        Assert.Equal(0, code);
+        Assert.Single(SnapshotNames());
+        var log = File.ReadAllText(Path.Combine(dir, "rhb.log"));
+        Assert.Contains("removed 3 old snapshots: ", log);
+        Assert.DoesNotContain("couldn't remove", log);
     }
 }

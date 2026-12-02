@@ -264,17 +264,39 @@ public static partial class Backup
         }
     }
 
-    /// <summary>Delete a folder and everything in it, clearing read-only attributes first (a copied file can carry
-    /// one, and Directory.Delete won't remove it).</summary>
-    public static void DeleteFolder(string folder)
+    /// <summary>Delete a folder and everything in it, bottom-up, clearing the read-only mark on each file and each folder
+    /// (the folder itself included) just before it is deleted. OneDrive's sync client marks the folders it has synced
+    /// read-only, and Windows won't remove a read-only folder (nor a read-only file), so until 0.4.0 no old snapshot in a
+    /// OneDrive folder was ever removed. A link or junction is removed itself, never followed into.</summary>
+    public static void DeleteFolder(string folder) => DeleteTree(new DirectoryInfo(folder));
+
+    private static void DeleteTree(DirectoryInfo folder)
     {
-        foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+        foreach (var entry in folder.EnumerateFileSystemInfos("*", new EnumerationOptions
+                 {
+                     RecurseSubdirectories = false,
+                     IgnoreInaccessible = false,
+                     AttributesToSkip = 0,
+                 }))
         {
-            var attributes = File.GetAttributes(file);
-            if ((attributes & FileAttributes.ReadOnly) != 0)
-                File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+            if (entry is DirectoryInfo sub && sub.LinkTarget is null)
+                DeleteTree(sub);
+            else
+            {
+                ClearReadOnly(entry);   // on a link, the link's own mark
+                entry.Delete();         // a file, or a link (only the link goes)
+            }
         }
-        Directory.Delete(folder, true);
+        ClearReadOnly(folder);
+        folder.Delete(false);
+    }
+
+    private static void ClearReadOnly(FileSystemInfo entry)
+    {
+        entry.Refresh();   // as it is now, not as listed: OneDrive may have marked it since
+        var attributes = entry.Attributes;
+        if ((attributes & FileAttributes.ReadOnly) != 0)
+            entry.Attributes = attributes & ~FileAttributes.ReadOnly;
     }
 
     /// <summary>Write a snapshot: into a ".partial" folder, then renamed, so a half-written one never looks

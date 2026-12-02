@@ -241,8 +241,8 @@ public static class Cli
         }
         RightHandBackup.Backup.WriteLatest(machineFolder, now, latest, last, !same, pass.Skipped.Count, Version);
         var pruned = RightHandBackup.Backup.Prune(machineFolder, config.Keep, now, dryRun: false, host.Sleep);
-        foreach (var gone in pruned.Removed)
-            log($"removed old snapshot {gone}");
+        if (pruned.Removed.Count > 0)
+            log($"removed {pruned.Removed.Count} old snapshot{(pruned.Removed.Count == 1 ? "" : "s")}: {string.Join(", ", pruned.Removed)}");
         foreach (var (stuck, why) in pruned.Failed)
             log($"couldn't remove old snapshot {stuck} yet (tried again next run): {why}");
         Skips(config, host, pass.Skipped);

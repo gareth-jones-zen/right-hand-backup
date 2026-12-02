@@ -62,9 +62,19 @@ Windows (x64) only; nothing else is needed.
    before the run gives up.
 5. **It removes old snapshots** by the `[keep]` rules: everything from the last 48 hours, then the newest of each day
    for 30 days, then the newest of each week for 12 weeks. The newest is always kept. Only folders it wrote (named as
-   snapshots, holding a manifest) are ever deleted. Each delete is retried the same way (read-only files are cleared
-   first); one that still fails is logged ("couldn't remove old snapshot ... yet") and tried again next run, and
-   doesn't fail the run: the snapshot it has just written is good either way.
+   snapshots, holding a manifest) are ever deleted, bottom-up, with the read-only mark cleared on each file and folder
+   just before it goes (below); a link or junction inside one is removed, never followed. The log says "removed 3 old
+   snapshots: ...". Each delete is retried the same way; one that still fails is logged ("couldn't remove old
+   snapshot ... yet") and tried again next run, and doesn't fail the run: the snapshot it has just written is good
+   either way. In a OneDrive folder, removed snapshots go to OneDrive's recycle bin.
+
+**OneDrive marks synced folders read-only.** Its sync client (reported since version 24.171, September 2024) sets
+the read-only attribute on folders it has synced: every folder in a snapshot, the snapshot folder itself and the
+folders above it, once uploaded (as cloud-file placeholders); the files inside aren't marked, and it isn't tied to
+"Always keep on this device". Explorer ignores the mark on a folder, but Windows won't delete a read-only folder ("Access to the path
+is denied"), so 0.3.0 and earlier, which cleared it on files only, never removed an old snapshot from a OneDrive
+destination. 0.4.0 clears it on folders too; **the first run after upgrading removes the backlog** in one go, down to
+the `[keep]` rules (`run --dry-run` lists what it would remove).
 
 **What's never copied, whatever the settings say:** Edge and other browser profiles (`*edge-profile*`, `User Data`),
 cookies and saved passwords, sign-in token caches (`msal-cache*`, `*token-cache*`), credentials files
