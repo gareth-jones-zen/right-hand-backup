@@ -35,6 +35,14 @@ public sealed class BackupTests : IDisposable
     private readonly List<string> notes = [];
     private readonly HashSet<string> running = [];
     private Action<int>? afterCopy;
+    private DateTime? wokeUtc;   // a fake last wake (0.4.0): never the machine's own
+    private readonly List<TimeSpan> waits = [];
+
+    private sealed class Woke(Func<DateTime?> utc) : IWakeSource
+    {
+        public DateTime? LastWakeUtc() => utc();
+        public DateTime? LogonUtc() => null;
+    }
 
     public BackupTests()
     {
@@ -112,6 +120,13 @@ public sealed class BackupTests : IDisposable
             Out = output, Err = errors, Env = name => name == "COMPUTERNAME" ? "PC1" : null, Now = () => now, Lock = false,
             Notify = (title, lines) => notes.Add(title + ": " + string.Join(" | ", lines)), Sleep = _ => { },
             TaskRunning = running.Contains, AfterCopy = afterCopy, Task = () => task,
+            Settling = new Settling(new Woke(() => wokeUtc), () => clockUtc, TimeSpan.Zero),
+            Delay = (wait, _) =>
+            {
+                waits.Add(wait);
+                clockUtc += wait;
+                return Task.CompletedTask;
+            },
         });
         return (code, output.ToString(), errors.ToString());
     }
@@ -250,6 +265,45 @@ public sealed class BackupTests : IDisposable
         Assert.Single(notes);
         Assert.Equal(0, Run(Settings(), "run").Code);
         Assert.Null(Cli.LoadState(Path.Combine(dir, "state.json"))["failures"]);
+    }
+
+    private DateTime clockUtc = DateTime.UtcNow;
+
+    [Fact]
+    public void A_run_failing_just_after_a_wake_is_retried_quietly_and_works()
+    {
+        wokeUtc = clockUtc.AddSeconds(-40);
+        afterCopy = attempt =>
+        {
+            if (waits.Count == 0)
+                throw new UnauthorizedAccessException("Access to the path is denied.");   // antivirus, on waking
+        };
+        Assert.Equal(0, Run(Settings(), "run").Code);
+        Assert.Empty(notes);
+        Assert.Equal([TimeSpan.FromSeconds(15)], waits);
+        Assert.Single(SnapshotNames());
+        var log = File.ReadAllText(Path.Combine(dir, "rhb.log"));
+        Assert.Contains("settle: held, not notified: backup failed", log);
+        Assert.Contains("settle: backup worked on try 2", log);
+        Assert.Null(Cli.LoadState(Path.Combine(dir, "state.json"))["failures"]);
+    }
+
+    [Fact]
+    public void A_run_still_failing_after_the_window_counts_with_its_note_and_settle_minutes_zero_turns_it_off()
+    {
+        wokeUtc = clockUtc.AddSeconds(-40);
+        afterCopy = _ => throw new UnauthorizedAccessException("Access to the path is denied.");
+        Assert.Equal(1, Run(Settings(), "run").Code);
+        Assert.True(waits.Count >= 9);   // 15 s, then every 30 s, until five minutes from the wake
+        Assert.Contains("(also failing since", File.ReadAllText(Path.Combine(dir, "rhb.log")));
+        Assert.Equal(1, Cli.LoadState(Path.Combine(dir, "state.json"))["failures"]!.GetValue<int>());
+
+        waits.Clear();
+        wokeUtc = clockUtc.AddSeconds(-40);
+        Assert.Equal(1, Run("settle_minutes = 0" + Environment.NewLine + Settings(), "run").Code);
+        Assert.Empty(waits);
+        Assert.Contains("settle_minutes should be a whole number", Run("settle_minutes = 61" + Environment.NewLine + Settings(), "run").Err);
+        Assert.Empty(notes);   // two failures: under the third-failure rule
     }
 
     [Fact]

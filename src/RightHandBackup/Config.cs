@@ -55,10 +55,22 @@ public sealed partial class Config
         "# stop_tasks = [\"my-tool run\"]           # restore --apply refuses while any of these is running\n" +
         "# warn_if_older = [\"my-tool/state.json\"]  # files that stop something being done twice\n";
 
+    private static int SettleMinutesFrom(TomlTable raw, string full)
+    {
+        try
+        {
+            return Settling.MinutesFrom(raw, full);
+        }
+        catch (FormatException error)
+        {
+            throw new UsageException(error.Message);
+        }
+    }
+
     public static readonly string[] KnownKeys =
     [
         "log_file", "state_file", "destination", "machine", "every_minutes", "after_unlock_minutes", "max_snapshot_mb",
-        "notify", "keep", "source", "restore", "schedule",
+        "notify", "keep", "source", "restore", "schedule", "settle_minutes",
     ];
 
     public required string Path { get; init; }
@@ -80,6 +92,10 @@ public sealed partial class Config
     public ScheduleSettings Schedule { get; init; } = DefaultSchedule;
     public int MaxSnapshotMb { get; init; } = 50;
     public bool Notify { get; init; } = true;
+
+    /// <summary>settle_minutes (0.4.0, usually from the base): how long after a wake or logon a scheduled run that fails
+    /// for a passing reason (a file held open, the synced folder not back yet) is retried quietly; 0 turns it off.</summary>
+    public int SettleMinutes { get; init; } = Settling.DefaultMinutes;
     public Keep Keep { get; init; } = new(48, 30, 12);
     public required IReadOnlyList<Source> Sources { get; init; }
     public required string Staging { get; init; }
@@ -278,6 +294,7 @@ public sealed partial class Config
             AfterUnlockMinutes = schedule.AfterUnlockMinutes > 0 ? schedule.AfterUnlockMinutes : null,
             MaxSnapshotMb = Whole(raw, "max_snapshot_mb", "max_snapshot_mb", 50, 1, 10_000),
             Notify = Flag("notify", true),
+            SettleMinutes = SettleMinutesFrom(raw, full),
             Keep = new Keep(
                 Whole(keep, "all_hours", "keep.all_hours", 48, 0, 24 * 366),
                 Whole(keep, "daily_days", "keep.daily_days", 30, 0, 3660),

@@ -26,6 +26,12 @@ public sealed class CliHost
 
     public string ProgramDir { get; init; } = AppContext.BaseDirectory;
     public bool Lock { get; init; } = true;
+
+    /// <summary>Where a scheduled run learns of the last wake or logon (0.4.0): the machine's own unless a test gives one.</summary>
+    public Settling? Settling { get; init; }
+
+    /// <summary>The wait between a held run's tries; Task.Delay unless a test records it.</summary>
+    public Func<TimeSpan, CancellationToken, Task>? Delay { get; init; }
 }
 
 /// <summary>right-hand-backup: snapshots of the small files tools keep outside a repo (state, queues, records of what
@@ -122,15 +128,29 @@ public static class Cli
                 case "verify":
                     return VerifyCommand(config, host, options.Args.FirstOrDefault(), options.From);
             }
-            using var held = host.Lock && (isRun || options.Apply) ? Locks.Exclusive("right-hand-backup-" + Locks.Key(config.Path), 300) : null;
+            NamedLock? Held() => host.Lock && (isRun || options.Apply) ? Locks.Exclusive("right-hand-backup-" + Locks.Key(config.Path), 300) : null;
             if (options.Command == "restore")
+            {
+                using var held = Held();
                 return RestoreCommand(config, host, options);
+            }
             if (isRun && !config.Schedule.IsActive(host.Now(), out var notNow))
             {
                 host.Out.WriteLine($"Not running now: {notNow} ([schedule]).");
                 return 0;
             }
-            var code = TakeSnapshot(config, host, options.DryRun);
+            int Snapshot()
+            {
+                using var held = Held();   // inside Settle, so it's free while a held run waits
+                return TakeSnapshot(config, host, options.DryRun);
+            }
+            // A scheduled run just after a wake or logon: a passing failure is retried quietly (0.4.0).
+            var code = isRun
+                ? Settle.Run(Snapshot, Logger.Create(config.LogFile, null, clock: host.Now), new SettleOptions
+                {
+                    What = "backup", Window = TimeSpan.FromMinutes(config.SettleMinutes), Settling = host.Settling, Delay = host.Delay,
+                })
+                : Snapshot();
             if (isRun)
                 ForgetFailure(config);
             return code;
@@ -144,7 +164,7 @@ public static class Cli
         }
         catch (Exception error)
         {
-            host.Err.WriteLine(error is SafetyStop ? error.Message : $"{error.GetType().Name}: {error.Message}");
+            host.Err.WriteLine(error is SafetyStop ? error.Message : FailureText.Line(error));
             if (isRun && config is not null)
                 Failed(config, host, error);
             return 1;
@@ -429,7 +449,7 @@ public static class Cli
             var temp = r.Live + ".right-hand-backup.tmp";
             File.WriteAllBytes(temp, data);
             File.SetLastWriteTimeUtc(temp, r.File.ModifiedUtc);
-            File.Move(temp, r.Live!, true);
+            AtomicFile.Replace(temp, r.Live!, "a live file being restored");
             written++;
             log($"restored {r.File.Path} from {machine} {snapshot.Name} ({r.Status.ToString().ToLowerInvariant()})");
         }
@@ -450,14 +470,14 @@ public static class Cli
     {
         try
         {
-            Logger.Create(config.LogFile, null, clock: host.Now)($"run failed: {error.GetType().Name}: {error.Message}");
+            Logger.Create(config.LogFile, null, clock: host.Now)($"run failed: {FailureText.Line(error)}{Settle.Note(error)}");
             var state = LoadState(config.StateFile);
             var failures = (state["failures"]?.GetValue<int>() ?? 0) + 1;
             state["failures"] = failures;
             if (state["notified"] is null && (failures >= 3 || error is SafetyStop))
             {
                 if (config.Notify)
-                    host.Notify("right-hand-backup couldn't back up", [error.Message, $"Log: {config.LogFile}"]);
+                    host.Notify("right-hand-backup couldn't back up", [error.Message + Settle.Note(error), $"Log: {config.LogFile}"]);
                 state["notified"] = host.Now().ToString("yyyy-MM-ddTHH:mm:ss", En);
             }
             SaveState(config.StateFile, state);

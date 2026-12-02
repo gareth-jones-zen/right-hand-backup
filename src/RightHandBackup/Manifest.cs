@@ -112,7 +112,7 @@ public static class JsonFile
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp = path + ".tmp";
         File.WriteAllText(temp, Text(node), new UTF8Encoding(false));
-        File.Move(temp, path, true);
+        WinBackground.AtomicFile.Replace(temp, path);
     }
 
     public static JsonObject Read(string path)

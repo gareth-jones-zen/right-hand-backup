@@ -85,7 +85,13 @@ safer recovery.** The same list applies to a restore.
 
 **Safety:** if the files to copy come to more than `max_snapshot_mb` (default 50), nothing is written and you're
 told at once: something big got included. A run that fails is logged and notified on the third failure in a row (a
-run on waking can find the synced folder not there yet), once, until a run succeeds.
+run on waking can find the synced folder not there yet), once, until a run succeeds. **Just after a wake or logon**
+(within `settle_minutes`, default 5; 0.4.0), a scheduled run that fails for a passing reason (a file held open by
+antivirus or OneDrive, the network not back) is retried in the same run, after 15 seconds and then every 30, until it
+works or the window has passed (background-tools-lib's `Settle`); the log says "settle: held, not notified". Only the
+try after the window counts as a failure, with "(also failing since 08:44, just after waking)" on its log line and
+notification. The run lock is taken inside each try, so a run by hand isn't kept waiting. The state file, the
+manifests and `restore --apply`'s writes are replaced with a retry that names the file if it's still held.
 
 **No extra encryption.** Snapshots are as protected as the folder they go to: choose one your organisation governs
 (OneDrive for work encrypts at rest). A key would be one more thing to lose, and Windows' own (DPAPI) is tied to the
@@ -146,6 +152,7 @@ log_file = "..."                  # optional; default %LOCALAPPDATA%\right-hand-
 state_file = "..."                # optional: only failures and files skipped in a row
 max_snapshot_mb = 50
 notify = true
+settle_minutes = 5                # optional (0.4.0; usually in the base): retry a passing failure this long after a wake; 0: off
 
 [schedule]                        # when the task runs (below)
 every_minutes = 120
@@ -175,6 +182,11 @@ takes a snapshot (outside them it says so and does nothing). The defaults are ev
 after each unlock. **A change takes effect when you run `autostart on` again**: the task records its schedule, and
 `autostart status` says when the settings no longer match it. The top-level `every_minutes` and `after_unlock_minutes`
 of 0.2 and earlier still work, but not together with `[schedule]`.
+
+**Where the task lives (0.4.0).** In Task Scheduler's `\right-hand\<username>\` folder (`RIGHT_HAND_TASK_FOLDER`
+overrides it), and `autostart on` and `off` change only a task that runs this copy's exe, or one whose exe has gone
+(background-tools-lib's "Tasks in a folder per user"). A task registered by an earlier version stays in the root folder
+and keeps working; the next `autostart on` moves it there. `RIGHT_HAND_TASKS=off` refuses every task change.
 
 **Patterns** are relative to the source folder, with `/` between folders: `*` and `?` stay within one folder, `**`
 spans any number of them. So `*.json` is the folder's own JSON files, not its subfolders'; `handlers/**` is everything
