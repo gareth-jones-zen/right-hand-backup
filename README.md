@@ -188,6 +188,10 @@ overrides it), and `autostart on` and `off` change only a task that runs this co
 (background-tools-lib's "Tasks in a folder per user"). A task registered by an earlier version stays in the root folder
 and keeps working; the next `autostart on` moves it there. `RIGHT_HAND_TASKS=off` refuses every task change.
 
+**A refused change is one line (0.4.1).** When Task Scheduler refuses an `autostart` change (or the task is another
+copy's), the command prints the reason, with "Run `autostart on` again in a minute." where retrying may help, and
+exits 1.
+
 **Patterns** are relative to the source folder, with `/` between folders: `*` and `?` stay within one folder, `**`
 spans any number of them. So `*.json` is the folder's own JSON files, not its subfolders'; `handlers/**` is everything
 below `handlers`; `**/*.json` is JSON anywhere. Case is ignored. A walk only goes into folders a pattern could reach,

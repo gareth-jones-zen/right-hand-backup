@@ -503,6 +503,19 @@ public static class Cli
 
     private static int Autostart(Config config, string action, CliHost host)
     {
+        try
+        {
+            return AutostartChange(config, action, host);
+        }
+        catch (TaskChangeException error)
+        {
+            // Task Scheduler refused, or another copy owns the task: the reason on one line, not an exception.
+            return TaskChangeException.Report(error, host.Err, $"autostart {action}");
+        }
+    }
+
+    private static int AutostartChange(Config config, string action, CliHost host)
+    {
         var task = host.Task();
         switch (action)
         {
@@ -517,15 +530,7 @@ public static class Cli
                 host.Out.WriteLine(task.Disable() ? "Autostart is off." : "Autostart was already off.");
                 return 0;
             case "restart":
-                try
-                {
-                    host.Out.WriteLine(task.Restart() ? $"Started '{TaskName}' now." : "Autostart is off, so there's nothing to restart.");
-                }
-                catch (InvalidOperationException error)
-                {
-                    host.Err.WriteLine(error.Message);
-                    return 1;
-                }
+                host.Out.WriteLine(task.Restart() ? $"Started '{TaskName}' now." : "Autostart is off, so there's nothing to restart.");
                 return 0;
             default:
                 var info = task.Status();

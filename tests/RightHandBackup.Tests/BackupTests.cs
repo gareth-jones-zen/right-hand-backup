@@ -9,11 +9,14 @@ internal sealed class FakeTask : ITask
     public string Name => Cli.TaskName;
     public TaskSchedule? Schedule;
     public List<string> Args = [];
+    public TaskChangeException? Refusal;
 
     public string Enable(string exe, IReadOnlyList<string> args, string? workingDir) => throw new NotSupportedException();
 
     public string Enable(string exe, IReadOnlyList<string> args, string? workingDir, TaskSchedule schedule)
     {
+        if (Refusal is not null)
+            throw Refusal;
         Schedule = schedule;
         Args = [.. args];
         Description = schedule.Fingerprint is { } f ? ScheduleDrift.WithFingerprint("Backs up.", f) : "Backs up.";
@@ -536,6 +539,18 @@ public sealed class BackupTests : IDisposable
         Assert.Equal(TimeSpan.FromMinutes(120), task.Schedule!.Every);
         Assert.Null(task.Schedule.AfterUnlock);
         Assert.DoesNotContain("unlock", output);
+    }
+
+    [Fact]
+    public void A_refused_autostart_on_is_one_line_and_exit_1()
+    {
+        task.Refusal = new TaskChangeException("Couldn't create the task: Access is denied", retry: true);
+        var (code, output, err) = Run(Settings(), "autostart", "on");
+        Assert.Equal(1, code);
+        Assert.Equal("", output);
+        Assert.Equal("Couldn't create the task: Access is denied. Run `autostart on` again in a minute.",
+            err.ReplaceLineEndings("\n").TrimEnd('\n'));
+        Assert.Null(task.Schedule);
     }
 
     // ---- [schedule] (0.3.0) ----
