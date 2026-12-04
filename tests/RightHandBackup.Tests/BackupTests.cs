@@ -37,6 +37,8 @@ public sealed class BackupTests : IDisposable
     private DateTime now = new(2026, 11, 19, 10, 0, 0);
     private readonly List<string> notes = [];
     private readonly HashSet<string> running = [];
+    /// <summary>A task's state when it isn't running ("Ready" if not named; null: not registered).</summary>
+    private readonly Dictionary<string, string?> taskStates = [];
     private Action<int>? afterCopy;
     private DateTime? wokeUtc;   // a fake last wake (0.4.0): never the machine's own
     private readonly List<TimeSpan> waits = [];
@@ -122,7 +124,7 @@ public sealed class BackupTests : IDisposable
         {
             Out = output, Err = errors, Env = name => name == "COMPUTERNAME" ? "PC1" : null, Now = () => now, Lock = false,
             Notify = (title, lines) => notes.Add(title + ": " + string.Join(" | ", lines)), Sleep = _ => { },
-            TaskRunning = running.Contains, AfterCopy = afterCopy, Task = () => task,
+            TaskState = name => running.Contains(name) ? "Running" : taskStates.TryGetValue(name, out var s) ? s : "Ready", AfterCopy = afterCopy, Task = () => task,
             Settling = new Settling(new Woke(() => wokeUtc), () => clockUtc, TimeSpan.Zero),
             Delay = (wait, _) =>
             {
@@ -458,6 +460,33 @@ public sealed class BackupTests : IDisposable
         var replaced = Directory.GetDirectories(Path.Combine(dir, "staging", "PC1-2026-11-19-1000"), "replaced-*").Single();
         Assert.Equal("{\"a\":2}", File.ReadAllText(Path.Combine(replaced, "ea-state", "state.json")));
         Assert.Contains("Nothing to write", Run(Settings(), "restore", "--apply").Out);
+    }
+
+    [Fact]
+    public void After_apply_only_tasks_that_are_off_are_named()
+    {
+        // The task was never stopped (it's Ready): nothing to start again, and no line saying so.
+        Run(Settings(), "run");
+        Put("queue.json", "[5]");
+        Run(Settings(), "restore");
+        var (code, output, _) = Run(Settings(), "restore", "--apply");
+        Assert.Equal(0, code);
+        Assert.DoesNotContain("again", output);
+        Assert.DoesNotContain("registered", output);
+
+        // Disabled: named, to enable again.
+        Put("queue.json", "[6]");
+        Run(Settings(), "restore");
+        taskStates["tool watch"] = "Disabled";
+        output = Run(Settings(), "restore", "--apply").Out;
+        Assert.Contains("Enable 'tool watch' again", output);
+
+        // Not registered (autostart off, or a new machine): named, to register.
+        Put("queue.json", "[7]");
+        Run(Settings(), "restore");
+        taskStates["tool watch"] = null;
+        output = Run(Settings(), "restore", "--apply").Out;
+        Assert.Contains("'tool watch' isn't registered: register it", output);
     }
 
     [Fact]

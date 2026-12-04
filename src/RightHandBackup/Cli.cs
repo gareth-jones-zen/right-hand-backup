@@ -20,9 +20,10 @@ public sealed class CliHost
     public Func<ITask> Task { get; init; } = () => new ScheduledTask(Cli.TaskName,
         "Backs up the tools' state when it has changed (right-hand-backup run).");
 
-    /// <summary>Whether a scheduled task is running now (restore --apply refuses while one in stop_tasks is).</summary>
-    public Func<string, bool> TaskRunning { get; init; } = name =>
-        new ScheduledTask(name).Status() is { } info && info.GetValueOrDefault("state") == "Running";
+    /// <summary>A scheduled task's state (Ready, Running, Disabled, ...), or null when it isn't registered: restore
+    /// --apply refuses while one in stop_tasks is running, and says afterwards which are disabled or not there.</summary>
+    public Func<string, string?> TaskState { get; init; } = name =>
+        new ScheduledTask(name).Status() is { } info ? info.GetValueOrDefault("state", "") : null;
 
     public string ProgramDir { get; init; } = AppContext.BaseDirectory;
     public bool Lock { get; init; } = true;
@@ -422,7 +423,7 @@ public static class Cli
             host.Out.WriteLine("Nothing to write: live state already matches.");
             return 0;
         }
-        var running = config.StopTasks.Where(host.TaskRunning).ToList();
+        var running = config.StopTasks.Where(t => host.TaskState(t) == "Running").ToList();
         if (running.Count > 0)
         {
             host.Out.WriteLine($"Not restored: {string.Join(", ", running.Select(r => $"'{r}'"))} {(running.Count == 1 ? "is" : "are")} running, "
@@ -455,10 +456,17 @@ public static class Cli
         }
         host.Out.WriteLine($"Restored {written} file(s) from {snapshot.Name}."
                            + (Directory.Exists(replaced) ? $" The live files they replaced are in {replaced}." : ""));
-        if (config.StopTasks.Count > 0)
-            host.Out.WriteLine(rows.Any(r => r.Warn && r.ToWrite)
-                ? "Check the [!] files before starting the stopped tasks again."
-                : "Start the stopped tasks again.");
+        // Only the tasks that are actually off are named: one that was never stopped needs nothing.
+        var states = config.StopTasks.Select(t => (Name: t, State: host.TaskState(t))).ToList();
+        var disabled = states.Where(s => s.State == "Disabled").Select(s => $"'{s.Name}'").ToList();
+        var missing = states.Where(s => s.State is null).Select(s => $"'{s.Name}'").ToList();
+        var check = rows.Any(r => r.Warn && r.ToWrite);
+        if (disabled.Count > 0)
+            host.Out.WriteLine($"{(check ? "Check the [!] files, then e" : "E")}nable {string.Join(", ", disabled)} again (Task Scheduler, or the tool's `autostart on`).");
+        if (missing.Count > 0)
+            host.Out.WriteLine($"{string.Join(", ", missing)} {(missing.Count == 1 ? "isn't" : "aren't")} registered: {(check && disabled.Count == 0 ? "check the [!] files, then " : "")}register {(missing.Count == 1 ? "it" : "them")} (the tool's `autostart on`).");
+        if (check && disabled.Count == 0 && missing.Count == 0)
+            host.Out.WriteLine("Check the [!] files before their tools next run.");
         return 0;
     }
 

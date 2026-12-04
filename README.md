@@ -106,13 +106,15 @@ right-hand-backup restore [SNAPSHOT] [--from MACHINE] [--only PATTERN ...] --app
 
 1. **`restore`** checks the snapshot against its manifest (it refuses one that doesn't match), copies it to a staging
    folder (`[restore] staging`, or `--to`), and prints each file: **new** (not there live), **same**, **older** (the
-   snapshot's copy was changed before the live one: restoring goes back in time), **newer**, or **refused** (a path
-   on the list above) or **no source** (a source your settings don't have). Nothing live changes. The comparison is
-   saved beside the files as `comparison.txt`.
+   snapshot's copy was changed before the live one: restoring goes back in time), **newer**, **differs** (different
+   content changed in the same second, or a live file that couldn't be read: treat it as older), or **refused** (a path
+   on the list above) or **no source** (a source your settings don't have). New, older, newer and differs are written
+   by `--apply`. Nothing live changes. The comparison is saved beside the files as `comparison.txt`.
 2. **`restore --apply`** writes the new and changed files over live state. **It refuses** until a staging restore of
    that snapshot has been done (so you've seen what it will change), and **while any task in `[restore] stop_tasks`
    is running** (a tool working on its state as it's replaced would undo the restore, or act on half of it). Each live
-   file it replaces is kept first, in `replaced-<time>` in the staging folder.
+   file it replaces is kept first, in `replaced-<time>` in the staging folder. Afterwards it names any of those tasks
+   that is disabled (to enable again) or not registered (to register); one that was never stopped needs nothing.
 3. **Files in `warn_if_older` are flagged `[!]`** when the snapshot's copy is older than the live one: records that
    stop something being done twice. Before starting their tool again, check what it has done since the snapshot.
 
