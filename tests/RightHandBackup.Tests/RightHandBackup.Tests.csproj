@@ -10,6 +10,10 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The tools' shared test temp space (background-tools-lib's README, "Test temp space"). -->
+    <Compile Include="$(BackgroundToolsLib)tests\Shared\TestTemp.cs" Link="TestTemp.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\RightHandBackup\RightHandBackup.csproj" />
   </ItemGroup>
 </Project>

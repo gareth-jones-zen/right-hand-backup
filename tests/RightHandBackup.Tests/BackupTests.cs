@@ -32,7 +32,7 @@ internal sealed class FakeTask : ITask
 
 public sealed class BackupTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "right-hand-backup-tests-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("backup");
     private readonly string live, other, dest;
     private DateTime now = new(2026, 11, 19, 10, 0, 0);
     private readonly List<string> notes = [];
@@ -69,16 +69,7 @@ public sealed class BackupTests : IDisposable
         File.WriteAllText(Path.Combine(other, ".credentials.json"), "token");
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Backup.DeleteFolder(dir);   // some tests leave read-only folders
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);   // some tests leave read-only folders, and a junction
 
     private void Put(string relative, string text, DateTime? modified = null)
     {
