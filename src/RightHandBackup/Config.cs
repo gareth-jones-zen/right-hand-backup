@@ -17,6 +17,14 @@ public sealed record Source(string Name, string Folder, IReadOnlyList<Glob> Incl
 /// <c>DailyDays</c>, then the newest of each week for <c>WeeklyWeeks</c>.</summary>
 public sealed record Keep(int AllHours, int DailyDays, int WeeklyWeeks);
 
+/// <summary>[[mirror]] (0.5.0): a one-way copy of a whole folder, less <c>Exclude</c>, kept the same as it at each run:
+/// changed files copied, deleted ones deleted, never more than <c>MaxDeletes</c> at once without <c>--allow-deletes</c>.</summary>
+public sealed record Mirror(string Name, string Folder, string To, IReadOnlyList<Glob> Exclude, int MaxDeletes, int MaxMb);
+
+/// <summary>[bundle] (0.5.0): a git repo's whole history as one file, written at most once a day when its refs have
+/// changed, checked with <c>git bundle verify</c> before it replaces the last one.</summary>
+public sealed record GitBundle(string Repo, string To);
+
 /// <summary>The settings file. See the README and <see cref="Template"/>. Read strictly: an unknown key, or a value of
 /// the wrong type, is an error that names it.</summary>
 public sealed partial class Config
@@ -53,7 +61,20 @@ public sealed partial class Config
         "[restore]\n" +
         "# staging = \"%LOCALAPPDATA%/right-hand-backup/restore\"\n" +
         "# stop_tasks = [\"my-tool run\"]           # restore --apply refuses while any of these is running\n" +
-        "# warn_if_older = [\"my-tool/state.json\"]  # files that stop something being done twice\n";
+        "# warn_if_older = [\"my-tool/state.json\"]  # files that stop something being done twice\n" +
+        "\n" +
+        "# A whole folder copied one way at each run (changed files copied, deleted ones deleted). See the README.\n" +
+        "# [[mirror]]\n" +
+        "# name = \"my-folder\"\n" +
+        "# folder = \"~/my-folder\"\n" +
+        "# to = \"%OneDriveCommercial%/my-folder-copy\"\n" +
+        "# exclude = [\".git\", \"**/.git\"]\n" +
+        "# max_deletes = 100               # more deletions than this at once: nothing changed, and you're told\n" +
+        "\n" +
+        "# A git repo's whole history as one file, once a day when it has changed.\n" +
+        "# [bundle]\n" +
+        "# repo = \"~/my-folder\"\n" +
+        "# to = \"%OneDriveCommercial%/right-hand-backup/my-folder.bundle\"\n";
 
     private static int SettleMinutesFrom(TomlTable raw, string full)
     {
@@ -70,7 +91,7 @@ public sealed partial class Config
     public static readonly string[] KnownKeys =
     [
         "log_file", "state_file", "destination", "machine", "every_minutes", "after_unlock_minutes", "max_snapshot_mb",
-        "notify", "keep", "source", "restore", "schedule", "settle_minutes",
+        "notify", "keep", "source", "restore", "schedule", "settle_minutes", "mirror", "bundle",
     ];
 
     public required string Path { get; init; }
@@ -101,6 +122,12 @@ public sealed partial class Config
     public required string Staging { get; init; }
     public IReadOnlyList<string> StopTasks { get; init; } = [];
     public IReadOnlyList<Glob> WarnIfOlder { get; init; } = [];
+
+    /// <summary>[[mirror]] sections (0.5.0): folders copied whole, one way, at each run.</summary>
+    public IReadOnlyList<Mirror> Mirrors { get; init; } = [];
+
+    /// <summary>[bundle] (0.5.0): a repo's history as one file, once a day when it has changed.</summary>
+    public GitBundle? Bundle { get; init; }
 
     /// <summary>This machine's snapshots (or another's, for a restore from it).</summary>
     public string MachineFolder(string? machine = null) => System.IO.Path.Combine(Destination, machine ?? Machine);
@@ -248,6 +275,59 @@ public sealed partial class Config
             if (Inside(dest, source.Folder) || Inside(source.Folder, dest))
                 throw Bad($"destination ({dest}) and source {source.Name} ({source.Folder}) overlap: a snapshot would back up snapshots.");
 
+        // [[mirror]] (0.5.0): never into the folder it copies, nor over the snapshots.
+        var mirrors = new List<Mirror>();
+        if (raw.TryGetValue("mirror", out var mv))
+        {
+            if (mv is not TomlTableArray tables)
+                throw Bad("mirror should be [[mirror]] sections.");
+            var i = 0;
+            foreach (var table in tables)
+            {
+                i++;
+                var where = $"mirror {i}";
+                Strict(table, "mirror", "name", "folder", "to", "exclude", "max_deletes", "max_mb");
+                var name = Text(table, "name", $"{where}: name") ?? throw Bad($"{where} needs a name.");
+                if (!NamePattern().IsMatch(name))
+                    throw Bad($"{where}: name '{name}' should be letters, digits, '.', '_' or '-'.");
+                if (mirrors.Any(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)))
+                    throw Bad($"two mirrors are named '{name}'.");
+                var from = PathSetting(Text(table, "folder", $"mirror {name}: folder") ?? throw Bad($"mirror {name} needs a folder: the folder to copy."), $"mirror {name}: folder");
+                var to = PathSetting(Text(table, "to", $"mirror {name}: to") ?? throw Bad($"mirror {name} needs to: the folder the copy goes in."), $"mirror {name}: to");
+                if (Inside(to, from) || Inside(from, to))
+                    throw Bad($"mirror {name}: folder ({from}) and to ({to}) overlap: the copy would copy itself, or be written into the folder it copies.");
+                if (Inside(to, dest) || Inside(dest, to))
+                    throw Bad($"mirror {name}: to ({to}) and destination ({dest}) overlap: the copy would delete snapshots, or be snapshotted.");
+                foreach (var other in mirrors)
+                    if (Inside(to, other.To) || Inside(other.To, to) || Inside(to, other.Folder) || Inside(other.Folder, to))
+                        throw Bad($"mirrors {other.Name} and {name} overlap: one would write into the other.");
+                foreach (var source in sources)
+                    if (Inside(source.Folder, to) || Inside(to, source.Folder))
+                        throw Bad($"mirror {name}: to ({to}) and source {source.Name} ({source.Folder}) overlap.");
+                mirrors.Add(new Mirror(name, from, to, Globs(table, "exclude", $"mirror {name}: exclude"),
+                    Whole(table, "max_deletes", $"mirror {name}: max_deletes", 100, 0, 1_000_000),
+                    Whole(table, "max_mb", $"mirror {name}: max_mb", 2000, 1, 1_000_000)));
+            }
+        }
+
+        GitBundle? bundle = null;
+        if (raw.TryGetValue("bundle", out var bv))
+        {
+            if (bv is not TomlTable table)
+                throw Bad("bundle should be a [bundle] section.");
+            Strict(table, "bundle", "repo", "to");
+            var repo = PathSetting(Text(table, "repo", "bundle.repo") ?? throw Bad("[bundle] needs repo: the git repo's folder."), "bundle.repo");
+            var to = PathSetting(Text(table, "to", "bundle.to") ?? throw Bad("[bundle] needs to: the bundle file, such as \"%OneDriveCommercial%/backup/my-repo.bundle\"."), "bundle.to");
+            if (!to.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase))
+                throw Bad($"bundle.to ({to}) should be a file ending .bundle, not a folder.");
+            if (Inside(to, repo))
+                throw Bad($"bundle.to ({to}) is inside the repo ({repo}): put it somewhere else.");
+            foreach (var m in mirrors)
+                if (Inside(to, m.Folder) || Inside(to, m.To))
+                    throw Bad($"bundle.to ({to}) is inside mirror {m.Name}'s folders: it would be copied, or deleted by the copy.");
+            bundle = new GitBundle(repo, to);
+        }
+
         var machineText = Text(raw, "machine", "machine");
         var machine = machineText is not null ? PyPath.ExpandVars(machineText, expandWith) : env("COMPUTERNAME") is { Length: > 0 } c ? c : "this-pc";
         if (!NamePattern().IsMatch(machine))
@@ -303,6 +383,8 @@ public sealed partial class Config
             Staging = Text(restore, "staging", "restore.staging") is { } staging ? PathSetting(staging, "restore.staging") : PyPath.Pure(System.IO.Path.Combine(Local(env), "restore")),
             StopTasks = stopTasks,
             WarnIfOlder = Globs(restore, "warn_if_older", "restore.warn_if_older"),
+            Mirrors = mirrors,
+            Bundle = bundle,
         };
     }
 

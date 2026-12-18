@@ -97,6 +97,37 @@ manifests and `restore --apply`'s writes are replaced with a retry that names th
 (OneDrive for work encrypts at rest). A key would be one more thing to lose, and Windows' own (DPAPI) is tied to the
 machine, which defeats a restore on a new one.
 
+## A whole folder: a copy and a git bundle
+
+Snapshots are for small files. **For a whole folder there are two one-way copies**, made in the same run, after the
+snapshot, so they need no task of their own. Each is optional.
+
+**`[[mirror]]`: a copy of a folder, kept the same as it.** Every file below `folder`, less `exclude` and the files on
+the list above, copied to `to`: a file new or changed since the last run (by size and time) is copied to a part-file and
+moved over the old one, with the original's time; one no longer in the folder is deleted from the copy, and a folder
+left empty is removed. Nothing is ever written into `folder`. Links and junctions aren't followed. A file another
+program holds is skipped, and copied at the next run. A note at the top of the copy, `READ-ME-this-is-a-copy.txt`,
+says it's a copy: anything changed or added there is overwritten or deleted at the next run.
+
+**It stops, changing nothing in the copy, and tells you at once** when:
+
+- more than `max_deletes` files (default 100) would be deleted in one run: a folder that's been damaged, emptied or
+  rolled back shouldn't empty its copy. If the deletions are what you meant (a big tidy-up), run
+  `right-hand-backup run --allow-deletes` by hand, once;
+- `folder` has no files but the copy has some, or `folder` isn't there;
+- the folder comes to more than `max_mb` (default 2000): something big has been added, or an exclude is missing.
+
+A copy into OneDrive keeps OneDrive's own version history and recycle bin for each file behind it.
+
+**`[bundle]`: a git repo's whole history as one file.** At most once a calendar day, and only when the repo's refs have
+changed since the last bundle (or the file has gone): `git bundle create --all` into a work folder beside the state
+file, `git bundle verify`, then copied beside `to` and moved over it. **A bundle that fails either step never replaces
+the last one**; the failure is logged, and notified on the third in a row, as a snapshot's is. One file is enough: it
+holds every commit, so any point in the history can be restored from it (`git clone <file> <folder>`); a synced folder
+keeps earlier versions of it too. git must be on the PATH.
+
+`--dry-run` says what each would do. A failure in one doesn't stop the other, nor the snapshot.
+
 ## Restoring
 
 ```
@@ -127,7 +158,9 @@ and register the tasks. Sources are matched by name, so the new machine's settin
 ## Commands
 
 ```
-right-hand-backup run [--dry-run]       take a snapshot if anything changed (--dry-run: list it, write nothing)
+right-hand-backup run [--dry-run]       take a snapshot if anything changed (--dry-run: list it, write nothing);
+                                        then each [[mirror]] and the [bundle]
+    --allow-deletes                     let a mirror delete more than max_deletes, this once
 right-hand-backup list [--from MACHINE] the snapshots kept, and the other machines' folders
 right-hand-backup verify [SNAPSHOT]     re-hash a snapshot against its manifest (default: the newest)
 right-hand-backup restore [SNAPSHOT]    to a staging folder, compared with live (--apply to write it back)
@@ -175,6 +208,18 @@ exclude = ["*.bak-*", "*.tmp"]
 staging = "%LOCALAPPDATA%/right-hand-backup/restore"
 stop_tasks = ["my-tool run"]      # Task Scheduler names
 warn_if_older = ["my-tool/bookings.json"]
+
+[[mirror]]                        # optional, one per folder (above)
+name = "my-folder"
+folder = "~/my-folder"
+to = "%OneDriveCommercial%/my-folder-copy"   # never inside folder, nor overlapping destination
+exclude = [".git", "**/.git"]     # patterns as in [[source]]; a folder matched is skipped whole
+max_deletes = 100
+max_mb = 2000
+
+[bundle]                          # optional (above)
+repo = "~/my-folder"
+to = "%OneDriveCommercial%/right-hand-backup/my-folder.bundle"   # a file ending .bundle, outside the repo
 ```
 
 **[schedule]** is background-tools-lib's shared scheduling table (WinBackground's `ScheduleSettings`), the same keys in

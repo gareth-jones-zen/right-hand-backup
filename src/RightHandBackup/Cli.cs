@@ -31,6 +31,9 @@ public sealed class CliHost
     /// <summary>Where a scheduled run learns of the last wake or logon (0.4.0): the machine's own unless a test gives one.</summary>
     public Settling? Settling { get; init; }
 
+    /// <summary>How [bundle] runs git (0.5.0): git on the PATH unless a test gives another.</summary>
+    public Copies.GitRunner? Git { get; init; }
+
     /// <summary>The wait between a held run's tries; Task.Delay unless a test records it.</summary>
     public Func<TimeSpan, CancellationToken, Task>? Delay { get; init; }
 }
@@ -51,7 +54,9 @@ public static class Cli
         Usage + "\n\n" +
         "right-hand-backup: snapshots of the small files your tools keep outside a repo (state, queues, records of what\n" +
         "they've done), written only when something changed, and a restore that shows what it would change first.\n\n" +
-        "    right-hand-backup run [--dry-run]           take a snapshot if anything changed (--dry-run: list, write nothing)\n" +
+        "    right-hand-backup run [--dry-run]           take a snapshot if anything changed (--dry-run: list, write nothing);\n" +
+        "                                                then each [[mirror]] and the [bundle], if set\n" +
+        "        --allow-deletes  let a mirror delete more than its max_deletes this once\n" +
         "    right-hand-backup list [--from MACHINE]     the snapshots kept\n" +
         "    right-hand-backup verify [SNAPSHOT]         re-hash a snapshot against its manifest (default: the newest)\n" +
         "    right-hand-backup restore [SNAPSHOT]        copy a snapshot to a staging folder and compare it with live\n" +
@@ -80,6 +85,7 @@ public static class Cli
         public string Command = "";
         public List<string> Args = [];
         public bool DryRun;
+        public bool AllowDeletes;
         public bool Apply;
         public string? From;
         public string? To;
@@ -143,7 +149,9 @@ public static class Cli
             int Snapshot()
             {
                 using var held = Held();   // inside Settle, so it's free while a held run waits
-                return TakeSnapshot(config, host, options.DryRun);
+                var taken = TakeSnapshot(config, host, options.DryRun);
+                Extras(config, host, options.DryRun, options.AllowDeletes);
+                return taken;
             }
             // A scheduled run just after a wake or logon: a passing failure is retried quietly (0.4.0).
             var code = isRun
@@ -268,6 +276,62 @@ public static class Cli
             log($"couldn't remove old snapshot {stuck} yet (tried again next run): {why}");
         Skips(config, host, pass.Skipped);
         return 0;
+    }
+
+    /// <summary>[[mirror]] and [bundle] (0.5.0), after the snapshot. Each is tried even if one before it failed; then the
+    /// first failure (a safety stop before any other) fails the run, so it's logged and notified as a snapshot's is.</summary>
+    private static void Extras(Config config, CliHost host, bool dryRun, bool allowDeletes)
+    {
+        if (config.Mirrors.Count == 0 && config.Bundle is null)
+            return;
+        var log = dryRun ? (_ => { }) : Logger.Create(config.LogFile, null, clock: host.Now);
+        var failures = new List<Exception>();
+        void Say(string line)
+        {
+            host.Out.WriteLine(line);
+            log(line.TrimEnd('.'));
+        }
+        foreach (var m in config.Mirrors)
+        {
+            try
+            {
+                var r = Copies.Mirror(m, dryRun, allowDeletes, host.Sleep);
+                var blocked = r.Blocked.Count > 0 ? $"; {r.Blocked.Count} refused ({string.Join(", ", r.Blocked.Take(5))})" : "";
+                Say(dryRun
+                    ? $"mirror {r.Name}: would copy {r.Copied} file(s) ({RightHandBackup.Backup.Size(r.CopiedBytes)}) and delete {r.Deleted}; {r.Unchanged} unchanged{blocked}."
+                    : r.Copied + r.Deleted == 0
+                        ? $"mirror {r.Name}: no change ({r.Unchanged} files){blocked}."
+                        : $"mirror {r.Name}: {r.Copied} copied ({RightHandBackup.Backup.Size(r.CopiedBytes)}), {r.Deleted} deleted, {r.Unchanged} unchanged, to {m.To}{blocked}.");
+                foreach (var s in r.Skipped)
+                    Say($"mirror {r.Name}: skipped {s}");
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                failures.Add(error);
+            }
+        }
+        if (config.Bundle is { } bundle)
+        {
+            try
+            {
+                var state = LoadState(config.StateFile);
+                var work = Path.Combine(Path.GetDirectoryName(config.StateFile)!, "right-hand-backup-work");
+                var r = Copies.Bundle(bundle, state, host.Now(), work, host.Git ?? Copies.DefaultGit(host.Env), dryRun, host.Sleep);
+                if (r.Written)
+                {
+                    SaveState(config.StateFile, state);
+                    Say(r.Line);
+                }
+                else
+                    host.Out.WriteLine(r.Line);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                failures.Add(error);
+            }
+        }
+        if (failures.Count > 0)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failures.FirstOrDefault(f => f is SafetyStop) ?? failures[0]);
     }
 
     /// <summary>A file skipped (locked) three runs in a row is notified, once, until it's copied again.</summary>
@@ -633,6 +697,9 @@ public static class Cli
                     return null;
                 case ("run", "--dry-run"):
                     options.DryRun = true;
+                    break;
+                case ("run", "--allow-deletes"):
+                    options.AllowDeletes = true;
                     break;
                 case ("list" or "verify" or "restore", "--from"):
                     options.From = Value("--from");
