@@ -33,3 +33,4 @@ jobs:
         with:
           name: right-hand-backup-win-x64
           path: right-hand-backup/out/*.exe
+          retention-days: 1   # nothing uses this copy (releases carry the programs); GitHub counts stored files against a private account's 0.5 GB (18 Dec 2026)
